@@ -1,0 +1,369 @@
+// SocialPilot AI — Normalized PostgreSQL Schema (Prisma ORM)
+// Naming convention: camelCase in JS/Prisma, snake_case in PostgreSQL via @map / @@map.
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ============================================
+// ENUMS
+// ============================================
+
+enum WorkspaceRole {
+  OWNER
+  ADMIN
+  EDITOR
+  VIEWER
+}
+
+enum Platform {
+  INSTAGRAM
+  FACEBOOK
+  LINKEDIN
+  X
+}
+
+enum SocialAccountStatus {
+  ACTIVE
+  EXPIRED
+  DISCONNECTED
+  ERROR
+}
+
+enum PostStatus {
+  DRAFT
+  PENDING_APPROVAL
+  CHANGES_REQUESTED
+  APPROVED
+  REJECTED
+  SCHEDULED
+  PUBLISHING
+  PUBLISHED
+  FAILED
+  CANCELLED
+}
+
+enum ApprovalAction {
+  SUBMITTED
+  APPROVED
+  REJECTED
+  REGENERATION_REQUESTED
+  EDITED
+}
+
+enum ScheduleStatus {
+  PENDING
+  QUEUED
+  PROCESSING
+  COMPLETED
+  FAILED
+  CANCELLED
+}
+
+enum PublishStatus {
+  SUCCESS
+  FAILED
+  RETRYING
+}
+
+enum AgentStatus {
+  RUNNING
+  WAITING_APPROVAL
+  COMPLETED
+  FAILED
+}
+
+enum DataSource {
+  MOCK
+  LIVE_API
+}
+
+// ============================================
+// 1. USERS & WORKSPACES (Multi-Tenancy & RBAC)
+// ============================================
+
+model User {
+  id           String   @id @default(uuid()) @db.Uuid
+  email        String   @unique @db.VarChar(255)
+  fullName     String   @map("full_name") @db.VarChar(150)
+  passwordHash String   @map("password_hash") @db.VarChar(255)
+  isActive     Boolean  @default(true) @map("is_active")
+  avatarUrl    String?  @map("avatar_url") @db.VarChar(500)
+  createdAt    DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt    DateTime @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  createdWorkspaces Workspace[]       @relation("WorkspaceCreator")
+  memberships       WorkspaceMember[]
+  createdPosts      ContentPost[]     @relation("PostCreator")
+  createdVersions   ContentVersion[]  @relation("VersionCreator")
+  approvals         ApprovalHistory[] @relation("ApprovalActor")
+
+  @@map("users")
+}
+
+model Workspace {
+  id          String   @id @default(uuid()) @db.Uuid
+  name        String   @db.VarChar(120)
+  slug        String   @unique @db.VarChar(140)
+  description String?  @db.Text
+  createdById String?  @map("created_by_id") @db.Uuid
+  createdAt   DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt   DateTime @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  createdBy       User?            @relation("WorkspaceCreator", fields: [createdById], references: [id], onDelete: SetNull)
+  members         WorkspaceMember[]
+  brands          Brand[]
+  socialAccounts  SocialAccount[]
+  contentPosts    ContentPost[]
+  agentExecutions AgentExecution[]
+
+  @@index([createdById])
+  @@map("workspaces")
+}
+
+model WorkspaceMember {
+  id          String        @id @default(uuid()) @db.Uuid
+  workspaceId String        @map("workspace_id") @db.Uuid
+  userId      String        @map("user_id") @db.Uuid
+  role        WorkspaceRole @default(VIEWER)
+  createdAt   DateTime      @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt   DateTime      @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  workspace Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([workspaceId, userId])
+  @@index([userId])
+  @@map("workspace_members")
+}
+
+// ============================================
+// 2. BRANDS & CONNECTED SOCIAL ACCOUNTS
+// ============================================
+
+model Brand {
+  id             String   @id @default(uuid()) @db.Uuid
+  workspaceId    String   @map("workspace_id") @db.Uuid
+  name           String   @db.VarChar(120)
+  description    String?  @db.Text
+  targetAudience String?  @map("target_audience") @db.VarChar(255)
+  defaultTone    String?  @map("default_tone") @db.VarChar(80)
+  websiteUrl     String?  @map("website_url") @db.VarChar(500)
+  createdAt      DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt      DateTime @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  workspace    Workspace     @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  contentPosts ContentPost[]
+
+  @@unique([workspaceId, name])
+  @@index([workspaceId])
+  @@map("brands")
+}
+
+model SocialAccount {
+  id                    String              @id @default(uuid()) @db.Uuid
+  workspaceId           String              @map("workspace_id") @db.Uuid
+  platform              Platform
+  accountHandle         String              @map("account_handle") @db.VarChar(120)
+  displayName           String              @map("display_name") @db.VarChar(150)
+  externalAccountId     String              @map("external_account_id") @db.VarChar(255)
+  status                SocialAccountStatus @default(ACTIVE)
+  accessTokenEncrypted  String              @map("access_token_encrypted") @db.Text
+  refreshTokenEncrypted String?             @map("refresh_token_encrypted") @db.Text
+  tokenExpiresAt        DateTime?           @map("token_expires_at") @db.Timestamptz(6)
+  scopes                String[]            @default([])
+  isMock                Boolean             @default(true) @map("is_mock")
+  lastError             String?             @map("last_error") @db.Text
+  createdAt             DateTime            @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt             DateTime            @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  workspace      Workspace       @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  scheduledPosts ScheduledPost[]
+  publishingLogs PublishingLog[]
+
+  @@unique([workspaceId, platform, externalAccountId])
+  @@index([workspaceId, platform])
+  @@map("social_accounts")
+}
+
+// ============================================
+// 3. CONTENT POSTS, VERSIONS & APPROVALS
+// ============================================
+
+model ContentPost {
+  id                  String     @id @default(uuid()) @db.Uuid
+  workspaceId         String     @map("workspace_id") @db.Uuid
+  brandId             String?    @map("brand_id") @db.Uuid
+  createdById         String?    @map("created_by_id") @db.Uuid
+  platform            Platform
+  status              PostStatus @default(DRAFT)
+  topic               String     @db.VarChar(255)
+  objective           String?    @db.VarChar(150)
+  tone                String?    @db.VarChar(80)
+  targetAudience      String?    @map("target_audience") @db.VarChar(255)
+  keywords            String[]   @default([])
+  caption             String     @db.Text
+  hashtags            String[]   @default([])
+  callToAction        String?    @map("call_to_action") @db.VarChar(255)
+  alternativeCaptions String[]   @default([]) @map("alternative_captions")
+  mediaUrls           String[]   @default([]) @map("media_urls")
+  currentVersion      Int        @default(1) @map("current_version")
+  publishedAt         DateTime?  @map("published_at") @db.Timestamptz(6)
+  externalPostId      String?    @map("external_post_id") @db.VarChar(255)
+  externalPostUrl     String?    @map("external_post_url") @db.VarChar(500)
+  createdAt           DateTime   @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt           DateTime   @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  workspace       Workspace         @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  brand           Brand?            @relation(fields: [brandId], references: [id], onDelete: SetNull)
+  createdBy       User?             @relation("PostCreator", fields: [createdById], references: [id], onDelete: SetNull)
+  versions        ContentVersion[]
+  approvalHistory ApprovalHistory[]
+  scheduledPosts  ScheduledPost[]
+  publishingLogs  PublishingLog[]
+  analytics       Analytics[]
+  agentExecutions AgentExecution[]
+
+  @@index([workspaceId, status])
+  @@index([workspaceId, platform])
+  @@index([brandId])
+  @@map("content_posts")
+}
+
+model ContentVersion {
+  id            String   @id @default(uuid()) @db.Uuid
+  postId        String   @map("post_id") @db.Uuid
+  versionNumber Int      @map("version_number")
+  caption       String   @db.Text
+  hashtags      String[] @default([])
+  callToAction  String?  @map("call_to_action") @db.VarChar(255)
+  source        String   @default("AI") @db.VarChar(30) // AI | HUMAN_EDIT | REGENERATED
+  createdById   String?  @map("created_by_id") @db.Uuid
+  createdAt     DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  post      ContentPost @relation(fields: [postId], references: [id], onDelete: Cascade)
+  createdBy User?       @relation("VersionCreator", fields: [createdById], references: [id], onDelete: SetNull)
+
+  @@unique([postId, versionNumber])
+  @@index([postId])
+  @@map("content_versions")
+}
+
+model ApprovalHistory {
+  id        String         @id @default(uuid()) @db.Uuid
+  postId    String         @map("post_id") @db.Uuid
+  actorId   String?        @map("actor_id") @db.Uuid
+  action    ApprovalAction
+  feedback  String?        @db.Text
+  createdAt DateTime       @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  post  ContentPost @relation(fields: [postId], references: [id], onDelete: Cascade)
+  actor User?       @relation("ApprovalActor", fields: [actorId], references: [id], onDelete: SetNull)
+
+  @@index([postId, createdAt])
+  @@map("approval_history")
+}
+
+// ============================================
+// 4. SCHEDULING & PUBLISHING (BullMQ + Audit)
+// ============================================
+
+model ScheduledPost {
+  id              String         @id @default(uuid()) @db.Uuid
+  postId          String         @map("post_id") @db.Uuid
+  socialAccountId String         @map("social_account_id") @db.Uuid
+  scheduledFor    DateTime       @map("scheduled_for") @db.Timestamptz(6)
+  timezone        String         @default("UTC") @db.VarChar(64)
+  status          ScheduleStatus @default(PENDING)
+  bullmqJobId     String?        @unique @map("bullmq_job_id") @db.VarChar(255)
+  attempts        Int            @default(0)
+  lastError       String?        @map("last_error") @db.Text
+  createdAt       DateTime       @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt       DateTime       @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  post           ContentPost     @relation(fields: [postId], references: [id], onDelete: Cascade)
+  socialAccount  SocialAccount   @relation(fields: [socialAccountId], references: [id], onDelete: Cascade)
+  publishingLogs PublishingLog[]
+
+  @@index([status, scheduledFor])
+  @@index([postId])
+  @@map("scheduled_posts")
+}
+
+model PublishingLog {
+  id              String        @id @default(uuid()) @db.Uuid
+  postId          String        @map("post_id") @db.Uuid
+  scheduledPostId String?       @map("scheduled_post_id") @db.Uuid
+  socialAccountId String?       @map("social_account_id") @db.Uuid
+  platform        Platform
+  status          PublishStatus
+  source          DataSource    @default(MOCK)
+  idempotencyKey  String        @unique @map("idempotency_key") @db.VarChar(255)
+  externalPostId  String?       @map("external_post_id") @db.VarChar(255)
+  attemptNumber   Int           @default(1) @map("attempt_number")
+  responseCode    Int?          @map("response_code")
+  errorMessage    String?       @map("error_message") @db.Text
+  attemptedAt     DateTime      @default(now()) @map("attempted_at") @db.Timestamptz(6)
+
+  post          ContentPost    @relation(fields: [postId], references: [id], onDelete: Cascade)
+  scheduledPost ScheduledPost? @relation(fields: [scheduledPostId], references: [id], onDelete: SetNull)
+  socialAccount SocialAccount? @relation(fields: [socialAccountId], references: [id], onDelete: SetNull)
+
+  @@index([postId, attemptedAt])
+  @@index([status])
+  @@map("publishing_logs")
+}
+
+// ============================================
+// 5. ANALYTICS & LANGGRAPH AGENT EXECUTIONS
+// ============================================
+
+model Analytics {
+  id             String     @id @default(uuid()) @db.Uuid
+  postId         String     @map("post_id") @db.Uuid
+  platform       Platform
+  source         DataSource @default(MOCK)
+  impressions    Int        @default(0)
+  likes          Int        @default(0)
+  comments       Int        @default(0)
+  shares         Int        @default(0)
+  clicks         Int        @default(0)
+  engagementRate Float?     @map("engagement_rate")
+  collectedAt    DateTime   @default(now()) @map("collected_at") @db.Timestamptz(6)
+
+  post ContentPost @relation(fields: [postId], references: [id], onDelete: Cascade)
+
+  @@index([postId, collectedAt])
+  @@index([platform, source])
+  @@map("analytics")
+}
+
+model AgentExecution {
+  id            String      @id @default(uuid()) @db.Uuid
+  workspaceId   String      @map("workspace_id") @db.Uuid
+  postId        String?     @map("post_id") @db.Uuid
+  threadId      String      @unique @map("thread_id") @db.VarChar(128)
+  workflowName  String      @default("content_pipeline") @map("workflow_name") @db.VarChar(80)
+  currentNode   String?     @map("current_node") @db.VarChar(80)
+  status        AgentStatus @default(RUNNING)
+  revisionCount Int         @default(0) @map("revision_count")
+  llmProvider   String?     @map("llm_provider") @db.VarChar(40)
+  totalTokens   Int?        @map("total_tokens")
+  inputPayload  Json?       @map("input_payload")
+  outputPayload Json?       @map("output_payload")
+  errorMessage  String?     @map("error_message") @db.Text
+  startedAt     DateTime    @default(now()) @map("started_at") @db.Timestamptz(6)
+  completedAt   DateTime?   @map("completed_at") @db.Timestamptz(6)
+
+  workspace Workspace    @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  post      ContentPost? @relation(fields: [postId], references: [id], onDelete: SetNull)
+
+  @@index([workspaceId, status])
+  @@index([postId])
+  @@map("agent_executions")
+}

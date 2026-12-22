@@ -1,0 +1,123 @@
+# Render Blueprint — SocialPilot AI (Gemini + Mock Publishing)
+# Deploy: Push repo to GitHub -> Render Dashboard -> New -> Blueprint -> select render.yaml
+
+databases:
+  - name: socialpilot-postgres
+    plan: free
+    databaseName: socialpilot_ai
+    user: socialpilot
+
+services:
+  - type: keyvalue
+    name: socialpilot-redis
+    plan: free
+    maxmemoryPolicy: noeviction
+    ipAllowList: []
+
+  - type: pserv
+    name: socialpilot-ai-service
+    runtime: docker
+    dockerfilePath: ./ai-service/Dockerfile
+    dockerContext: ./ai-service
+    plan: starter
+    envVars:
+      - key: APP_ENV
+        value: production
+      - key: INTERNAL_API_KEY
+        generateValue: true
+      - key: DATABASE_URL
+        fromDatabase:
+          name: socialpilot-postgres
+          property: connectionString
+      - key: USE_POSTGRES_CHECKPOINTER
+        value: "true"
+      - key: LLM_PROVIDER
+        value: gemini
+      - key: GEMINI_MODEL
+        value: gemini-2.0-flash
+      # Set your Google AI Studio Gemini API key in Render Dashboard (never commit it)
+      - key: GEMINI_API_KEY
+        sync: false
+
+  - type: web
+    name: socialpilot-server
+    runtime: docker
+    dockerfilePath: ./server/Dockerfile
+    dockerContext: ./server
+    plan: starter
+    healthCheckPath: /api/health/live
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: PORT
+        value: "5000"
+      - key: DATABASE_URL
+        fromDatabase:
+          name: socialpilot-postgres
+          property: connectionString
+      - key: REDIS_URL
+        fromService:
+          type: keyvalue
+          name: socialpilot-redis
+          property: connectionString
+      - key: AI_SERVICE_URL
+        value: http://socialpilot-ai-service:8001
+      - key: INTERNAL_API_KEY
+        fromService:
+          type: pserv
+          name: socialpilot-ai-service
+          envVarKey: INTERNAL_API_KEY
+      - key: JWT_SECRET
+        generateValue: true
+      # Must be 64 hex chars: node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"
+      - key: TOKEN_ENCRYPTION_KEY
+        sync: false
+      # Set to your deployed static site URL, e.g. https://socialpilot-client.onrender.com
+      - key: CLIENT_ORIGIN
+        sync: false
+      - key: PUBLISHING_MODE
+        value: mock
+      - key: CHECK_REDIS_READY
+        value: "true"
+
+  - type: worker
+    name: socialpilot-worker
+    runtime: docker
+    dockerfilePath: ./server/Dockerfile
+    dockerContext: ./server
+    dockerCommand: node src/workers/publishWorker.js
+    plan: starter
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: DATABASE_URL
+        fromDatabase:
+          name: socialpilot-postgres
+          property: connectionString
+      - key: REDIS_URL
+        fromService:
+          type: keyvalue
+          name: socialpilot-redis
+          property: connectionString
+      - key: TOKEN_ENCRYPTION_KEY
+        fromService:
+          type: web
+          name: socialpilot-server
+          envVarKey: TOKEN_ENCRYPTION_KEY
+      - key: PUBLISHING_MODE
+        value: mock
+
+  - type: web
+    name: socialpilot-client
+    runtime: static
+    rootDir: client
+    buildCommand: npm ci && npm run build
+    staticPublishPath: dist
+    envVars:
+      # Set to your deployed server URL + /api, e.g. https://socialpilot-server.onrender.com/api
+      - key: VITE_API_BASE_URL
+        sync: false
+    routes:
+      - type: rewrite
+        source: /*
+        destination: /index.html

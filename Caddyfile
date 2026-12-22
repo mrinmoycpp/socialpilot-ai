@@ -1,0 +1,24 @@
+# Automatic HTTPS (Let's Encrypt) reverse proxy for single-VPS production deploys.
+# Set DOMAIN=yourdomain.com in .env before running docker compose -f docker-compose.prod.yml up -d
+
+{$DOMAIN} {
+    encode gzip zstd
+
+    # API requests route to Express
+    handle /api/* {
+        reverse_proxy server:5000
+    }
+
+    # Everything else serves the React + Vite SPA container
+    handle {
+        reverse_proxy client:80
+    }
+
+    header {
+        Strict-Transport-Security "max-age=31536000; includeSubDomains; preload"
+        X-Content-Type-Options "nosniff"
+        X-Frame-Options "DENY"
+        Referrer-Policy "strict-origin-when-cross-origin"
+        -Server
+    }
+}
